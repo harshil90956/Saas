@@ -1,0 +1,11 @@
+row,name,phone,error
+2,Ravi Patel,9876543210,duplicate lead: phone already exists
+3,Meera Shah,9876501234,duplicate lead: phone already exists
+4,Hardik Rana,9998887776,duplicate lead: phone already exists
+5,Jatin Mehta,9898989898,duplicate lead: phone already exists
+6,Neha Desai,9877771122,duplicate lead: phone already exists
+7,Kunal Trivedi,9822334455,duplicate lead: phone already exists
+8,Pooja Vora,9988776655,duplicate lead: phone already exists
+9,Hiren Joshi,9876001122,duplicate lead: phone already exists
+10,Aayush Modi,9090909090,duplicate lead: phone already exists
+11,Krisha Makwana,9897001122,duplicate lead: phone already exists

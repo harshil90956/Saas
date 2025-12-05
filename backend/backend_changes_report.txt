@@ -1,0 +1,380 @@
+BACKEND FUNCTIONALITY & CHANGES REPORT
+=====================================
+
+Scope: High‑level plus detailed explanation of the main backend modules we have touched or used so far in this session:
+- routes: /leads, /bookings, /users, /audit-logs
+- controllers: leadsController, bookingsController, usersController
+- role / access behavior where relevant
+
+This report is organized **file by file**. Within each file, lines/blocks are explained in plain language.
+
+--------------------------------------------------
+1) src/controllers/leadsController.js
+--------------------------------------------------
+
+Purpose: All lead‑related APIs – listing, fetching by id, creating, updating status, assigning agent, lead activities.
+
+Key exports:
+- listLeads
+- getLeadById
+- listMyLeads
+- createLead
+- updateLeadStatus
+- assignLeadAgent
+- createLeadActivity
+- listLeadActivities
+
+Detailed behavior (function by function):
+
+1. listLeads(req, res, next)
+   - Reads `req.user.tenantId` (current tenant) from auth middleware.
+   - Runs a SELECT on `leads` table:
+     - Columns: id, tenant_id, name, phone, email, source, budget, city,
+       interested_project_id, assigned_agent_id, status
+     - WHERE tenant_id = current tenant
+     - ORDER BY created_at DESC (newest first)
+   - Responds with `{ success: true, data: rows }`.
+   - On DB error, forwards to `next(err)`.
+
+2. getLeadById(req, res, next)
+   - Reads `id` from route params (`/leads/:id`).
+   - Reads `role`, `tenantId`, and `id` (as `userId`) from `req.user`.
+   - Applies **role‑based visibility**:
+     - If `role === "AGENT"`:
+       - Query: SELECT same columns FROM leads
+         WHERE `id = :id AND tenant_id = :tenantId AND assigned_agent_id = :userId`.
+       - Means: **agent can only see leads assigned to them in this tenant.**
+     - Else (ADMIN / MANAGER):
+       - Query: SELECT same columns FROM leads
+         WHERE `id = :id AND tenant_id = :tenantId`.
+       - Means: **admin/manager see any lead in the tenant.**
+   - If no rows found:
+     - Returns 404 JSON:
+       `{ success: false, error: { code: "LEAD_NOT_FOUND", message: "Lead not found for tenant" } }`.
+   - Otherwise returns first row as `{ success: true, data: rows[0] }`.
+
+3. listMyLeads(req, res, next)
+   - Reads `req.user.tenantId` and `req.user.id`.
+   - SELECTs from leads WHERE tenant_id = tenantId AND assigned_agent_id = user.id.
+   - Returns `{ success: true, data: rows }`.
+   - Used by `/leads/my` endpoint (for agents only).
+
+4. createLead(req, res, next)
+   - Reads from body: name, phone, email, source, budget, city,
+     interested_project_id, assigned_agent_id, status.
+   - Validates:
+     - `name` is required – if missing, 400 BAD_REQUEST JSON.
+   - If `assigned_agent_id` is present:
+     - Confirms that there is a user with:
+       - id = assigned_agent_id
+       - tenant_id = current tenant
+       - role = AGENT
+       - is_active = TRUE
+     - If not found, returns 400 with message
+       `assigned_agent_id must reference an active AGENT within the same tenant`.
+   - Inserts new row into `leads` table:
+     - tenant_id from req.user.tenantId
+     - Optional fields normalized to NULL if empty.
+     - status defaults to 'NEW' if not provided.
+   - Returns 201 with `{ success: true, data: createdLeadRow }`.
+
+5. updateLeadStatus(req, res, next)
+   - For `/leads/:id/status` (PATCH).
+   - Reads `id` from params, `status` from body.
+   - Validates `status` presence.
+   - Normalizes status to uppercase and enforces allowed statuses:
+     - NEW, CONTACTED, FOLLOW_UP, SITE_VISIT, NEGOTIATION, BOOKED, LOST.
+   - Ensures lead exists for current tenant (SELECT ... WHERE id & tenant_id).
+   - If not found, 404 LEAD_NOT_FOUND.
+   - Updates the status and updated_at.
+   - Returns `{ success: true, data: updatedLead }`.
+
+6. assignLeadAgent(req, res, next)
+   - For `/leads/:id/assign-agent` (PATCH).
+   - Reads `id` from params and `assigned_agent_id` from body.
+   - Validates `assigned_agent_id` required.
+   - Checks that the lead exists for current tenant.
+   - Checks that the target `assigned_agent_id` is an active AGENT in same tenant.
+   - Updates `assigned_agent_id` and updated_at.
+   - Returns `{ success: true, data: updatedLead }`.
+
+7. createLeadActivity(req, res, next)
+   - For `/leads/:id/activities` (POST).
+   - Reads `id` from params and `type`, `note`, `follow_up_at` from body.
+   - Confirms lead exists for tenant.
+   - Validates `type` is present.
+   - Uppercases `type` to `action`.
+   - Inserts into `lead_activities` with:
+     - lead_id = id
+     - user_id = req.user.id (who is logging activity)
+     - action, note, followup_time.
+   - Returns 201 `{ success: true, data: insertedActivity }`.
+
+8. listLeadActivities(req, res, next)
+   - For `/leads/:id/activities` (GET).
+   - Reads id from params, uses tenantId from user.
+   - Ensures lead exists for tenant.
+   - Selects activities for that lead & tenant.
+   - Returns `{ success: true, data: rows }`.
+
+
+--------------------------------------------------
+2) src/routes/leads.js
+--------------------------------------------------
+
+Purpose: Wires Express routes for all `/api/v1/leads` endpoints, with auth and role guards.
+
+Structure:
+- `router.use(authMiddleware)` – every route requires JWT / auth.
+- `router.use(forbidSuperAdmin)` – SUPER_ADMIN is not allowed to use tenant leads APIs.
+
+Routes:
+- `GET /` → `leadsController.listLeads`
+  - All tenant users (ADMIN, MANAGER, AGENT) can hit this, but frontend usually restricts by role.
+
+- `GET /my` → `requireRole(['AGENT'])`, `leadsController.listMyLeads`
+  - Only AGENT users.
+  - Returns leads assigned to that agent.
+
+- `GET /:id` → `leadsController.getLeadById`
+  - Uses logic described above: agent can only see own leads; admin/manager any tenant lead.
+
+- `POST /` → `leadsController.createLead`
+  - Authenticated tenant user; role restrictions handled in controller logic if needed.
+
+- `PATCH /:id/status` → `leadsController.updateLeadStatus`
+  - Authenticated tenant user; status transitions validated in controller.
+
+- `PATCH /:id/assign-agent` → `leadsController.assignLeadAgent`
+  - Ensures assigned agent is active AGENT in same tenant.
+
+- `POST /:id/activities` → `leadsController.createLeadActivity`
+
+- `GET /:id/activities` → `leadsController.listLeadActivities`
+
+
+--------------------------------------------------
+3) src/controllers/bookingsController.js
+--------------------------------------------------
+
+Purpose: All booking‑related APIs – list bookings, list agent’s own bookings, create booking, update booking status (confirm/cancel) and sync unit status.
+
+Key exports:
+- listBookings
+- listMyBookings
+- createBooking
+- updateBookingStatus
+
+1. listBookings(req, res, next)
+   - SELECTs all bookings for current tenant:
+     - id, tenant_id, lead_id, unit_id, agreement_value, token_amount,
+       payment_plan, status, created_by
+     - WHERE tenant_id = current tenant
+     - ORDER BY created_at DESC.
+   - Returns `{ success: true, data: rows }`.
+
+2. listMyBookings(req, res, next)
+   - Agent‑specific listing.
+   - SELECTs bookings WHERE tenant_id = tenantId AND created_by = current user id.
+   - Returns `{ success: true, data: rows }`.
+
+3. createBooking(req, res, next)
+   - Uses transaction via `getClient()` and `BEGIN/COMMIT/ROLLBACK`.
+   - Reads body: `lead_id`, `unit_id`, `agreement_value`, `token_amount`, `payment_plan`, `status`.
+   - Validates required fields: `lead_id`, `unit_id`, `agreement_value`.
+   - Locks unit row: `SELECT ... FROM units WHERE id = $1 AND tenant_id = $2 FOR UPDATE`.
+     - If not found → 404 UNIT_NOT_FOUND.
+     - If unit.status in [BOOKED, SOLD] → 400 UNIT_NOT_AVAILABLE.
+   - Checks that lead exists for same tenant.
+     - If not found → 404 LEAD_NOT_FOUND.
+   - Normalizes initial booking status:
+     - If body status is provided, normalize to uppercase.
+     - Allowed statuses: PENDING, HOLD, CONFIRMED, CANCELLED.
+     - If invalid or missing → use "PENDING".
+   - Inserts into `bookings`:
+     - tenant_id = current tenant
+     - lead_id, unit_id
+     - agreement_value, token_amount (nullable), payment_plan (nullable)
+     - status = initialStatus
+     - created_by = current user id (ADMIN/MANAGER/AGENT – any tenant user except SUPER_ADMIN).
+   - **Note:** On create, **unit is NOT immediately marked as BOOKED**. That happens only when status is later set to CONFIRMED.
+   - Commits transaction, returns 201 `{ success: true, data: bookingRow }`.
+
+4. updateBookingStatus(req, res, next)
+   - PATCH `/bookings/:id/status`.
+   - Reads `id` from params, `status` from body.
+   - Validates `status` present.
+   - Normalizes `nextStatus` to uppercase.
+   - Allowed statuses: PENDING, HOLD, CONFIRMED, CANCELLED.
+   - Rejects any status not in list with 400 INVALID_ROLE_TRANSITION.
+   - Transaction flow:
+     - BEGIN.
+     - SELECT booking row `FOR UPDATE` by id & tenant.
+       - If not found → 404 BOOKING_NOT_FOUND.
+     - Compute `currentStatus` from row (default PENDING).
+     - Enforce transition rules:
+       - If nextStatus === CONFIRMED:
+         - currentStatus must be PENDING or HOLD, else 400 error.
+       - If nextStatus === CANCELLED:
+         - currentStatus must be PENDING or CONFIRMED, else 400 error.
+       - Any other nextStatus (PENDING/HOLD direct) → 400 unsupported transition.
+     - If valid:
+       - UPDATE bookings SET status = nextStatus, updated_at = NOW() ... RETURNING.
+       - If nextStatus === CONFIRMED:
+         - UPDATE units SET status = 'BOOKED' for that unit & tenant.
+       - If nextStatus === CANCELLED:
+         - UPDATE units SET status = 'AVAILABLE' for that unit & tenant.
+     - COMMIT and return `{ success: true, data: updatedBooking }`.
+
+
+--------------------------------------------------
+4) src/routes/bookings.js
+--------------------------------------------------
+
+Purpose: Wire `/api/v1/bookings` routes with auth and role requirements.
+
+Middlewares:
+- `router.use(authMiddleware)` – every route requires authenticated tenant user.
+- `router.use(forbidSuperAdmin)` – SUPER_ADMIN users are blocked from this router.
+
+Routes:
+- `GET /` → `bookingsController.listBookings`
+  - Any tenant user (ADMIN, MANAGER, AGENT) can list all bookings for that tenant.
+
+- `GET /my` → `requireRole(['AGENT'])`, `bookingsController.listMyBookings`
+  - Only AGENT role can call this: returns bookings where created_by = that agent.
+
+- `POST /` → `bookingsController.createBooking`
+  - No explicit `requireRole` – so any authenticated tenant user (ADMIN, MANAGER, AGENT) can create a booking.
+  - The booking is always created under their tenant and `created_by` is that user.
+
+- `PATCH /:id/status` → `requireRole(['ADMIN', 'MANAGER'])`, `bookingsController.updateBookingStatus`
+  - Only ADMIN or MANAGER can confirm/cancel bookings and thereby update unit status.
+
+
+--------------------------------------------------
+5) src/controllers/usersController.js
+--------------------------------------------------
+
+Purpose: Manage tenant users – list with filters/pagination, create, update (with RBAC rules), soft‑delete (deactivate) users, and log audit entries.
+
+Key exports:
+- listUsers
+- createUser
+- updateUser
+- deleteUser
+
+1. listUsers(req, res, next)
+   - Supports filters via query string: `search`, `role`, `is_active`, `page`, `limit`.
+   - Builds a dynamic WHERE clause always anchored to `tenant_id = current tenant`.
+   - Optional filters:
+     - `search` → ILIKE on name/email/phone.
+     - `role` → uppercased and matched against role column.
+     - `is_active` → parsed as boolean string 'true'/'false'.
+   - Performs COUNT(*) for pagination.
+   - SELECTs paginated rows with ORDER BY created_at DESC.
+   - Responds with:
+     ```json
+     {
+       "success": true,
+       "data": {
+         "rows": [ ...users... ],
+         "pagination": { page, limit, total }
+       }
+     }
+     ```
+
+2. createUser(req, res, next)
+   - Reads body: name, email, phone, role, manager_id.
+   - Validates name, email, role required.
+   - Normalizes role uppercase and ensures it is one of [ADMIN, MANAGER, AGENT].
+   - Explicitly forbids SUPER_ADMIN creation here.
+   - Enforces who can create what:
+     - If currentRole = ADMIN → can create ADMIN, MANAGER, AGENT.
+     - If currentRole = MANAGER → can create only AGENT; otherwise 403 ROLE_CANNOT_MANAGE_TARGET.
+     - Else (AGENT/others) → 403 FORBIDDEN, no user creation.
+   - For AGENT creation with manager_id provided:
+     - Checks that manager_id is an active MANAGER in same tenant; else 400 BAD_REQUEST.
+   - Inserts into users with tenant_id, name, email, phone, role, manager_id.
+   - Returns 201 with created user row.
+   - On unique email violation (code 23505) → 400 DUPLICATE_EMAIL.
+   - Logs audit entry USER_CREATED with before/after snapshot.
+
+3. updateUser(req, res, next)
+   - Reads user id from params, and update fields from body.
+   - Only ADMIN or MANAGER can update users.
+   - Loads existing user for tenant; if not found, 404 USER_NOT_FOUND.
+   - Email is immutable – if changed, returns 400.
+   - RBAC rules:
+     - ADMIN:
+       - If target user is ADMIN and role change is requested to non‑ADMIN:
+         - Self: cannot remove own ADMIN (CANNOT_DELETE_ADMIN).
+         - Another ADMIN: ROLE_CANNOT_MANAGE_TARGET.
+     - MANAGER:
+       - Can update only AGENT users.
+   - Validates role transitions:
+     - new role must be in [ADMIN, MANAGER, AGENT].
+     - MANAGER cannot assign role other than AGENT.
+   - Handles manager_id updates:
+     - If provided and non‑empty → must reference active MANAGER in same tenant.
+     - Allows clearing manager_id to null.
+   - Builds dynamic UPDATE statement for changed fields (name, phone, role, manager_id, is_active).
+   - Updates user and logs an audit entry USER_UPDATED with per‑field before/after changes.
+
+4. deleteUser(req, res, next)
+   - Soft‑deletes user by setting is_active = FALSE.
+   - Only ADMIN or MANAGER.
+   - Cannot delete:
+     - Target with role ADMIN.
+     - Own user record (self delete).
+     - MANAGER cannot delete non‑AGENT users.
+   - Performs UPDATE is_active = FALSE and logs USER_DELETED in audit log.
+
+
+--------------------------------------------------
+6) src/routes/index.js (overview)
+--------------------------------------------------
+
+Purpose: Top‑level router that mounts all sub‑routers under `/api/v1`.
+
+Key lines:
+- `router.use('/auth', authRoutes);`
+- `router.use('/tenants', tenantRoutes);`
+- `router.use('/users', userRoutes);`
+- `router.use('/leads', leadRoutes);`
+- `router.use('/projects', projectRoutes);`
+- `router.use('/units', unitRoutes);`
+- `router.use('/bookings', bookingRoutes);`
+- `router.use('/super-admin/users', superAdminUsersRoutes);`
+- `router.use('/audit-logs', auditLogsRoutes);`
+
+This is why frontend URLs like `/api/v1/leads/...`, `/api/v1/bookings/...`, `/api/v1/users?...`, `/api/v1/audit-logs?...` are all handled by the controllers described above.
+
+
+--------------------------------------------------
+7) src/routes/bookings.js, leads.js, users.js (RBAC summary)
+--------------------------------------------------
+
+- **bookings.js**
+  - All routes require auth & forbid SUPER_ADMIN.
+  - `GET /bookings` – any tenant user.
+  - `GET /bookings/my` – AGENT only.
+  - `POST /bookings` – any tenant user (create booking).
+  - `PATCH /bookings/:id/status` – ADMIN & MANAGER only.
+
+- **leads.js**
+  - All routes require auth & forbid SUPER_ADMIN.
+  - `GET /leads` – all tenant users.
+  - `GET /leads/my` – AGENT only.
+  - `GET /leads/:id` – role‑aware visibility (agent ⇒ only own leads).
+  - `POST /leads` – create lead.
+  - `PATCH /leads/:id/status` – update status.
+  - `PATCH /leads/:id/assign-agent` – assign to AGENT.
+  - `POST /leads/:id/activities` & `GET /leads/:id/activities` – timeline.
+
+- **users.js** (not shown fully here but implied by usersController)
+  - Auth + forbidSuperAdmin.
+  - ADMIN & MANAGER can manage tenant users with RBAC rules described above.
+
+
+End of report.

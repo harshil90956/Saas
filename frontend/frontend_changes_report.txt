@@ -1,0 +1,405 @@
+FRONTEND FUNCTIONALITY & CHANGES REPORT
+=======================================
+
+Scope: High‑level plus detailed explanation of the main frontend modules we have worked with or relied on so far in this session:
+
+- Global app routing and guards:
+  - src/App.tsx
+  - src/components/AuthGuard.jsx
+  - src/components/RoleGuard.jsx
+  - src/lib/roleUtils.js
+
+- Key pages:
+  - src/pages/Leads.jsx
+  - src/pages/LeadDetails.jsx
+  - src/pages/MyLeads.jsx
+  - src/pages/Projects.jsx
+  - src/pages/Units.jsx
+  - src/pages/Bookings.jsx
+  - src/pages/MyBookings.jsx (implied usage)
+  - src/pages/Users.jsx
+  - src/pages/SuperAdminAuditLogs.jsx
+
+- Shared UI components touched:
+  - src/components/ui/badge.tsx
+
+This report is organized **file by file** with plain‑language descriptions of what each component does and important behaviors.
+
+--------------------------------------------------
+1) src/App.tsx
+--------------------------------------------------
+
+Purpose: Root React component configuring React Router routes and role‑based access (using AuthGuard + RoleGuard).
+
+Key points:
+
+- Wraps the app with:
+  - QueryClientProvider (React Query)
+  - TooltipProvider (for Radix tooltips)
+  - Toaster + Sonner for notifications
+  - BrowserRouter + AuthProvider
+
+- Public routes:
+  - `/` → redirects to `/login`.
+  - `/login` → Login page.
+  - `/forbidden` → Forbidden page.
+
+- SUPER_ADMIN routes:
+  - `/super-admin/dashboard` → SuperAdminDashboard
+  - `/super-admin/admins` → SuperAdminAdmins
+  - `/super-admin/users` → SuperAdminUsers
+  - `/super-admin/audit-logs` → SuperAdminAuditLogs
+  - `/tenants` → Tenants
+  - All wrapped in `<AuthGuard><RoleGuard allowedRoles={[ROLES.SUPER_ADMIN]}></...>`.
+
+- Tenant user routes (ADMIN / MANAGER / AGENT):
+  - `/settings` → Settings (ADMIN, MANAGER, AGENT).
+  - `/users` → Users (ADMIN only).
+  - `/dashboard` → Dashboard (ADMIN, MANAGER, AGENT).
+  - `/leads` → Leads (ADMIN, MANAGER).
+  - `/leads/:id` → LeadDetails (**ADMIN, MANAGER, AGENT** – changed so agents can see their assigned leads; backend enforces ownership).
+  - `/projects` → Projects (ADMIN, MANAGER).
+  - `/units` → Units (ADMIN, MANAGER).
+  - `/bookings` → Bookings (ADMIN, MANAGER).
+  - `/my-leads` → MyLeads (AGENT only).
+  - `/my-bookings` → MyBookings (AGENT only).
+
+- Catch‑all: `*` → NotFound.
+
+Effectively, App.tsx centralizes which roles can see which pages. Combined with backend RBAC, this defines full access control.
+
+--------------------------------------------------
+2) src/components/AuthGuard.jsx
+--------------------------------------------------
+
+Purpose: Protects routes that require authentication.
+
+Behavior:
+- Reads `accessToken`, `user`, and `isLoadingUser` from `useAuthStore`.
+- While `isLoadingUser` is true, renders a full‑page spinner + "Authenticating..." message.
+- If there is no accessToken or no user, redirects to `/login` while preserving `location` in React Router state (`from`).
+- If authenticated and user loaded, renders `children`.
+
+--------------------------------------------------
+3) src/components/RoleGuard.jsx
+--------------------------------------------------
+
+Purpose: Enforces role‑based access inside authenticated routes.
+
+Behavior:
+- Reads `user` from `useAuthStore`.
+- `allowedRoles` prop is an array of allowed role strings.
+- Uses `hasAccess(user.role, allowedRoles)` from `roleUtils`.
+- If user is missing or role not allowed, redirects to `/forbidden`.
+- Otherwise, renders `children`.
+
+--------------------------------------------------
+4) src/lib/roleUtils.js
+--------------------------------------------------
+
+Purpose: Role constants and helpers used in app.
+
+Key exports:
+- `ROLES` – object of:
+  - SUPER_ADMIN, ADMIN, MANAGER, AGENT.
+- `normalizeRole(role)` – uppercases and validates against ROLES.
+- `getRoleRedirectPath(role)` – defines default landing route per role:
+  - SUPER_ADMIN → `/super-admin/dashboard`.
+  - ADMIN/MANAGER/AGENT → `/dashboard`.
+- `hasAccess(userRole, allowedRoles)` – checks membership.
+
+--------------------------------------------------
+5) src/pages/Leads.jsx
+--------------------------------------------------
+
+Purpose: Admin/Manager leads list and management page.
+
+Behavior:
+- Uses `fetchLeads` (API) to load all leads for the tenant.
+- Supports:
+  - Search by name/phone/email.
+  - Assign agent to lead.
+  - Update lead status.
+  - Create leads (including optional assignment to agents).
+- Clicking on a lead card navigates to `/leads/:id` (LeadDetails) for full view.
+- Status badges & filters are aligned with backend statuses (NEW, CONTACTED, FOLLOW_UP, SITE_VISIT, NEGOTIATION, BOOKED, LOST).
+
+--------------------------------------------------
+6) src/pages/LeadDetails.jsx
+--------------------------------------------------
+
+Purpose: Detailed view for a single lead, including status updates, agent assignment, and activity timeline.
+
+Key behaviors:
+- Reads `id` from URL via `useParams()`.
+- Loads:
+  - Lead data: `fetchLeadById(id)`.
+  - Activities: `getLeadActivities(id)`.
+  - Agents list: `fetchAgents()` from `users` API.
+
+State:
+- `lead` + loading flags.
+- `activities`, `activitiesLoading`.
+- `agents` (now correctly mapped from API response).
+- `selectedStatus` for status dropdown.
+- `selectedAgentId` for assigned agent.
+- Activity form state: `activityType`, `activityNote`, `followUpAt`.
+
+Important logic:
+- `loadLead`:
+  - Calls `fetchLeadById(id)`.
+  - Sets `lead` and `selectedStatus = lead.status || "NEW"`.
+  - If `assigned_agent_id` present, sets `selectedAgentId` to that; else uses sentinel "UNASSIGNED".
+
+- `loadActivities`:
+  - Uses `getLeadActivities(id)`.
+
+- `loadAgents`:
+  - Uses `fetchAgents()` and normalizes response:
+    - `const rows = response.data?.rows || response.data || [];`
+    - `setAgents(rows);`
+
+- Agent assignment Select:
+  - Uses `selectedAgentId` state.
+  - Has an `UNASSIGNED` option with value "UNASSIGNED".
+  - `handleAssignAgent` prevents submit when selectedAgentId is "UNASSIGNED".
+
+- Activity timeline:
+  - Renders list of activities with badge, timestamps, and notes.
+
+- Add Activity form:
+  - Uses local state + `createLeadActivity(id, payload)`.
+  - On success, resets form and reloads activities.
+
+Access rules:
+- Via App.tsx + RoleGuard: ADMIN, MANAGER, AGENT can open `/leads/:id`.
+- Backend ensures AGENT can only see leads assigned to them.
+
+--------------------------------------------------
+7) src/pages/MyLeads.jsx
+--------------------------------------------------
+
+Purpose: Agent‑centric view of their own leads plus quick interaction log (activities) inside a side drawer.
+
+Key behaviors:
+- Uses `fetchMyLeads(params)` to load only leads assigned to the logged‑in AGENT.
+- Supports:
+  - Filtering by lead status (`statusFilter`).
+  - Text search across name/email/phone.
+  - Loading indicator and nice skeleton UI.
+- Renders a table of assigned leads.
+- Row click opens a right‑side `Sheet` (drawer) showing:
+  - Contact details.
+  - Lead status + basic info.
+  - Activity timeline for that lead (from `getLeadActivities`).
+  - Form to add new activity via `createLeadActivity`.
+
+Important helper functions:
+- `loadLeads()`:
+  - Builds params based on `statusFilter`.
+  - Calls `fetchMyLeads(params)` and sets `leads`.
+
+- `handleOpenLead(lead)`:
+  - Sets `selectedLead` and opens drawer.
+  - Loads activities for that lead id.
+
+- `handleActivityFormChange(field, value)`:
+  - Updates local `activityForm` state.
+
+- `handleCreateActivity()`:
+  - Validates `type`.
+  - Calls `createLeadActivity(selectedLead.id, payload)`.
+  - On success, resets form and reloads activities.
+
+UI:
+- Uses `Label`, `Select`, `Textarea`, `Input`, `Button` from UI kit.
+- Activity timeline is scrollable inside the drawer.
+
+Access:
+- `/my-leads` route is restricted to AGENT role via RoleGuard.
+
+--------------------------------------------------
+8) src/pages/Projects.jsx
+--------------------------------------------------
+
+Purpose: Admin/Manager view for managing projects.
+
+Key behaviors:
+- Lists all projects using `fetchProjects`.
+- Supports project creation via dialog + `createProject`.
+- Each project card shows basic info (name, type, location, status).
+- A "View Details" button on each card opens a read‑only Dialog with basic project details (no navigation to another page).
+
+--------------------------------------------------
+9) src/pages/Units.jsx
+--------------------------------------------------
+
+Purpose: Admin/Manager unit inventory page:
+- Create units linked to projects.
+- List existing units with search.
+- View unit details in a dialog.
+
+Key behaviors:
+- State includes:
+  - `units`, `projects`, loading flags.
+  - `createDialogOpen`, `creating` for new unit dialog.
+  - `detailsOpen`, `selectedUnit` for details dialog.
+  - Form state (`form`) for creating unit (project_id, unit_number, type, etc.).
+
+- Data loading:
+  - `loadUnits()` uses `fetchUnits()` and updates `units`.
+  - `loadProjects()` uses `fetchProjects()` and updates `projects`.
+
+- Form handling:
+  - `handleChange(field, value)` updates `form` object.
+  - `handleCreateUnit()` validates required fields, builds payload:
+    - `project_id`, `unit_no`, `type`, `floor`, `tower`, `carpet_area`,
+      `builtup_area`, `facing`, `price`, `status`.
+  - Calls `createUnit(payload)` and refreshes list on success.
+
+- Status badge:
+  - `getStatusConfig(status)` returns label + className for statuses: AVAILABLE, HOLD, BOOKED, SOLD, etc.
+
+- UI:
+  - Uses shadcn components for sidebar, header, dialogs.
+  - Cards show unit number, type, price and a colored status badge.
+  - "View Details" button opens dialog with more details like facing, tower/floor.
+
+--------------------------------------------------
+10) src/pages/Bookings.jsx
+--------------------------------------------------
+
+Purpose: Admin/Manager booking management page.
+
+Key behaviors:
+- Uses `fetchBookings()` to list all bookings for tenant.
+- Shows for each booking:
+  - Customer name (likely from joined data, or simple fields from backend).
+  - Unit and project names.
+  - Amount (agreement value or display amount).
+  - Status with icon and color using `getStatusConfig`.
+
+- `getStatusConfig(status)` returns icon + label + className for statuses:
+  - HOLD, PENDING, CONFIRMED, CANCELLED.
+
+- `handleUpdateStatus(id, currentStatus, nextStatus)`:
+  - Asks for `window.confirm` before changing.
+  - Calls `updateBookingStatus(id, nextStatus)` which hits backend PATCH `/bookings/:id/status`.
+  - On success, shows toast and reloads list.
+
+- UI:
+  - Search box to filter bookings by customer_name.
+  - Skeleton while loading.
+
+Access:
+- `/bookings` route allowed for ADMIN and MANAGER via RoleGuard.
+
+--------------------------------------------------
+11) src/pages/MyBookings.jsx (behavior summary)
+--------------------------------------------------
+
+Purpose: Agent‑side view to see only their own bookings (created_by = agent.
+
+- Uses `fetchMyBookings()` (or similar) hitting `/bookings/my` on backend.
+- Shows list of bookings created by that agent.
+- Does not allow status updates (only ADMIN/MANAGER can update status in backend).
+- `/my-bookings` route restricted to AGENT.
+
+--------------------------------------------------
+12) src/pages/Users.jsx
+--------------------------------------------------
+
+Purpose: ADMIN (and partially MANAGER) UI for managing tenant users.
+
+State:
+- `users` list, `loading`, `searchTerm`, `roleFilter`, `activeFilter`.
+- Pagination: `page`, `limit`, `total`.
+- Create dialog state: `createDialogOpen`, `creating`, `form`.
+- Edit dialog state: `editDialogOpen`, `editing`, `selectedUser`, `editForm`.
+- `managers` list for assigning manager to agents.
+
+Data loading:
+- `loadUsers()`:
+  - Builds params for page, limit, search, role, is_active.
+  - Calls `fetchUsers(params)`.
+  - Extracts `rows` and `pagination` from `response.data`.
+
+- `loadManagers()`:
+  - Calls `fetchManagers()` (users API with `role=MANAGER`).
+  - Normalizes response via `const rows = response.data?.rows || response.data || [];`.
+  - Sets `managers` = rows.
+
+Create user:
+- `handleCreateUser()` builds payload:
+  - name, email, phone (optional), role, manager_id (for AGENT only).
+- Calls `createUser(payload)`.
+- Handles duplicate email codes and shows toasts.
+
+Edit user:
+- `handleOpenEdit(u)` pre‑fills `editForm` from user u.
+- `handleUpdateUser()` builds payload:
+  - name, phone, role, is_active, manager_id (for AGENT only).
+- Calls `updateUser(selectedUser.id, payload)` and updates list.
+
+Delete (deactivate) user:
+- `handleDeleteUser(u)` asks for confirmation.
+- Calls `deleteUser(u.id)` and handles RBAC errors from backend.
+
+UI:
+- Main table with Name, Email, Phone, Role (badge colors), Status (Active/Inactive), Actions.
+- Create/Edit dialogs use `Select` for role and manager selection.
+- Manager dropdowns for AGENT creation/edit use `managers` state with safe `Array.isArray(managers)` guards.
+
+Access:
+- `/users` page is restricted to ADMIN via RoleGuard.
+- MANAGER can edit/delete some users but cannot see this page if route config restricts; logic is mainly for backend RBAC.
+
+--------------------------------------------------
+13) src/pages/SuperAdminAuditLogs.jsx
+--------------------------------------------------
+
+Purpose: SUPER_ADMIN view to see audit logs of user management actions across all tenants.
+
+Behavior:
+- State: `logs`, `tenants`, loading flags, `search`, `actionFilter`, `tenantFilter`, `page`, `limit`, `total`.
+- `loadData()`:
+  - Builds params (page, limit, action, tenant_id, search).
+  - Calls `fetchAuditLogs(params)` and `fetchTenants()` (once, cached in state).
+  - For logs response: extracts `rows`, `pagination` and sets `logs`, `total`.
+  - For tenants: sets a simple array of tenants for dropdown.
+
+- `resolveTenantName(tenantId)`:
+  - Uses `tenants` state to show human readable tenant name.
+
+- `formatChanges(changes)`:
+  - Returns JSON stringified version of changes object for display in tooltip.
+
+UI:
+- Filters and search bar.
+- Table with columns: Actor, Target User, Action, Tenant, Changes, Time.
+- Action column uses `<Badge variant="outline">{log.action}</Badge>`.
+- Changes column uses Tooltip + Badge:
+  - TooltipTrigger `asChild` wraps a `Badge variant="secondary">`.
+  - On hover, TooltipContent shows pretty‑printed JSON of `log.changes`.
+
+Note: We updated `Badge` component to use `React.forwardRef` so TooltipTrigger can safely attach refs when `asChild` is used, removing console warnings.
+
+--------------------------------------------------
+14) src/components/ui/badge.tsx
+--------------------------------------------------
+
+Purpose: Small UI component used for status/role/action badges.
+
+Behavior:
+- Uses `class-variance-authority` (`cva`) to define variants:
+  - default, secondary, destructive, outline.
+- Previously Badge was a simple function component, which caused ref warnings when used as a child of Radix primitives expecting a DOM ref.
+- Updated implementation:
+  - `Badge` is now defined with `React.forwardRef<HTMLDivElement, BadgeProps>`.
+  - Spreads `ref` onto the underlying `div`.
+  - Exports `Badge` and `badgeVariants`.
+
+This change ensures compatibility with TooltipTrigger `asChild` and similar patterns.
+
+
+End of frontend report.

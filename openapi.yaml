@@ -1,0 +1,399 @@
+openapi: 3.0.3
+info:
+  title: Real Estate SaaS CRM API (Phase-1)
+  version: v1.0
+  description: API for multi-tenant Real Estate SaaS CRM (auth, tenants, users, leads, projects, units, bookings)
+
+servers:
+  - url: https://api.yourcrm.com/v1
+    description: Production server
+
+components:
+  securitySchemes:
+    BearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+
+  schemas:
+    Tenant:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+        name:
+          type: string
+        domain:
+          type: string
+        subscription_plan:
+          type: string
+        is_active:
+          type: boolean
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+
+    User:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+        tenant_id:
+          type: string
+          format: uuid
+        name:
+          type: string
+        email:
+          type: string
+        phone:
+          type: string
+        role:
+          type: string
+        manager_id:
+          type: string
+          format: uuid
+        is_active:
+          type: boolean
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+
+    Lead:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+        tenant_id:
+          type: string
+          format: uuid
+        name:
+          type: string
+        phone:
+          type: string
+        email:
+          type: string
+        source:
+          type: string
+        budget:
+          type: number
+        city:
+          type: string
+        interested_project_id:
+          type: string
+          format: uuid
+        assigned_agent_id:
+          type: string
+          format: uuid
+        status:
+          type: string
+
+    Project:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+        tenant_id:
+          type: string
+          format: uuid
+        name:
+          type: string
+        type:
+          type: string
+        location:
+          type: string
+
+    Unit:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+        floor_id:
+          type: string
+          format: uuid
+        tenant_id:
+          type: string
+          format: uuid
+        unit_no:
+          type: string
+        type:
+          type: string
+        carpet_area:
+          type: number
+        builtup_area:
+          type: number
+        facing:
+          type: string
+        price:
+          type: number
+        status:
+          type: string
+
+    Booking:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+        tenant_id:
+          type: string
+          format: uuid
+        lead_id:
+          type: string
+          format: uuid
+        unit_id:
+          type: string
+          format: uuid
+        agreement_value:
+          type: number
+        token_amount:
+          type: number
+        payment_plan:
+          type: object
+        status:
+          type: string
+        created_by:
+          type: string
+          format: uuid
+
+security:
+  - BearerAuth: []
+
+paths:
+
+  /auth/otp/request:
+    post:
+      summary: Request login OTP
+      tags:
+        - Auth
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                email:
+                  type: string
+      responses:
+        '200':
+          description: OTP sent
+        '400':
+          description: Invalid request
+
+  /auth/otp/verify:
+    post:
+      summary: Verify OTP to login
+      tags:
+        - Auth
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                email:
+                  type: string
+                otp:
+                  type: string
+      responses:
+        '200':
+          description: JWT tokens returned
+        '401':
+          description: Invalid OTP
+
+  /tenants:
+    get:
+      summary: List all tenants (SUPER_ADMIN only)
+      tags:
+        - Tenants
+      responses:
+        '200':
+          description: Tenant list
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/Tenant'
+    post:
+      summary: Create new tenant (SUPER_ADMIN only)
+      tags:
+        - Tenants
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                name:
+                  type: string
+                domain:
+                  type: string
+      responses:
+        '201':
+          description: Tenant created
+
+  /users:
+    get:
+      summary: List users of tenant
+      tags:
+        - Users
+      responses:
+        '200':
+          description: List of users
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/User'
+    post:
+      summary: Create new user (ADMIN only)
+      tags:
+        - Users
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                name:
+                  type: string
+                email:
+                  type: string
+                phone:
+                  type: string
+                role:
+                  type: string
+                manager_id:
+                  type: string
+                  format: uuid
+      responses:
+        '201':
+          description: User created
+
+  /leads:
+    get:
+      summary: Get leads of tenant
+      tags:
+        - Leads
+      responses:
+        '200':
+          description: List of leads
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/Lead'
+    post:
+      summary: Create / import leads (CSV upload handled separately)
+      tags:
+        - Leads
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/Lead'
+      responses:
+        '201':
+          description: Lead created
+
+  /projects:
+    get:
+      summary: Get all projects
+      tags:
+        - Projects
+      responses:
+        '200':
+          description: List of projects
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/Project'
+    post:
+      summary: Create new project (ADMIN only)
+      tags:
+        - Projects
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/Project'
+      responses:
+        '201':
+          description: Project created
+
+  /units:
+    get:
+      summary: Get all units
+      tags:
+        - Units
+      responses:
+        '200':
+          description: List of units
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/Unit'
+    post:
+      summary: Create new unit (ADMIN only)
+      tags:
+        - Units
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/Unit'
+      responses:
+        '201':
+          description: Unit created
+
+  /bookings:
+    get:
+      summary: List bookings
+      tags:
+        - Bookings
+      responses:
+        '200':
+          description: Booking list
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/Booking'
+    post:
+      summary: Create booking request
+      tags:
+        - Bookings
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/Booking'
+      responses:
+        '201':
+          description: Booking request created
